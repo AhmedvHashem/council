@@ -1,7 +1,7 @@
 {
   "name": "council",
   "displayName": "Council",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Real-time 3-agent research and debate council across Antigravity, Claude Code, and Codex with a live SSE browser debate room.",
   "logo": "assets/logo.svg",
   "author": {

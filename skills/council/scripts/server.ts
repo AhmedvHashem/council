@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import {
   AGENTS,
@@ -19,10 +19,12 @@ import { renderDebateHtml } from "./ui";
 const args = process.argv.slice(2);
 const dirIdx = args.indexOf("--session-dir");
 if (dirIdx === -1 || !args[dirIdx + 1]) {
-  console.error("Usage: bun server.ts --session-dir <dir>");
+  console.error("Usage: bun server.ts --session-dir <dir> [--port <port>]");
   process.exit(1);
 }
 const sessionDir = args[dirIdx + 1];
+const portIdx = args.indexOf("--port");
+const requestedPort = portIdx !== -1 && args[portIdx + 1] ? Number(args[portIdx + 1]) : 0;
 const initConfig = JSON.parse(readFileSync(join(sessionDir, "init.json"), "utf-8")) as {
   sessionId: string;
   topic: string;
@@ -47,27 +49,30 @@ for (const a of ALL_AGENTS) {
   };
 }
 
-const state: DebateSessionState = {
-  sessionId: initConfig.sessionId,
-  topic: initConfig.topic,
-  cwd: initConfig.cwd,
-  mode: initConfig.mode,
-  coordinator: initConfig.coordinator,
-  participants: initConfig.participants,
-  currentRound: 0,
-  maxRounds: initConfig.maxRounds,
-  phase: "starting",
-  consensusReached: false,
-  statuses,
-  turns: [],
-  interjections: [],
-  port: 0,
-  url: "",
-  transcriptMdPath: initConfig.transcriptMdPath,
-  transcriptHtmlPath: initConfig.transcriptHtmlPath,
-  createdAt: now,
-  updatedAt: now,
-};
+const existingStatePath = join(sessionDir, "state.json");
+const state: DebateSessionState = existsSync(existingStatePath)
+  ? (JSON.parse(readFileSync(existingStatePath, "utf-8")) as DebateSessionState)
+  : {
+      sessionId: initConfig.sessionId,
+      topic: initConfig.topic,
+      cwd: initConfig.cwd,
+      mode: initConfig.mode,
+      coordinator: initConfig.coordinator,
+      participants: initConfig.participants,
+      currentRound: 0,
+      maxRounds: initConfig.maxRounds,
+      phase: "starting",
+      consensusReached: false,
+      statuses,
+      turns: [],
+      interjections: [],
+      port: 0,
+      url: "",
+      transcriptMdPath: initConfig.transcriptMdPath,
+      transcriptHtmlPath: initConfig.transcriptHtmlPath,
+      createdAt: now,
+      updatedAt: now,
+    };
 
 // Track how many turns each peer has already seen in its resumed CLI thread
 const lastSeenTurnIndex: Record<AgentId, number> = {
@@ -345,7 +350,7 @@ function consumeInterjectionsForRound(round: number): string[] {
 
 const server = Bun.serve({
   hostname: "127.0.0.1",
-  port: 0,
+  port: requestedPort,
   idleTimeout: 255,
   async fetch(req, srv) {
     resetShutdownTimer();
