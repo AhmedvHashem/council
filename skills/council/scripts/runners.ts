@@ -409,11 +409,12 @@ export function buildRound1PeerPrompt(topic: string, cwd: string): string {
     `## Research Topic / Question`,
     topic,
     ``,
-    `## Round 1 Instructions (Blind Independent Research)`,
-    `1. Investigate independently using read-only tools (read files, search code, search web/docs as needed). Do NOT modify, create, or delete any project files.`,
-    `2. Form your own clear, concrete engineering assessment before seeing any other agent's opinion. Cite specific files, symbols, or technical facts where applicable.`,
-    `3. Keep your response focused, high-signal, and concise (roughly 150-350 words unless code snippets are essential).`,
-    `4. End your response with these EXACT two lines at the very bottom:`,
+    `## Round 1 Instructions (Blind Primary-Source Research)`,
+    `1. Investigate independently against **high-trust primary sources** — actual repository source code, official vendor documentation, specifications/RFCs, and first-party APIs/schemas — NOT secondary blog write-ups or unverified recall. Follow every claim back to the source that owns it.`,
+    `2. Use read-only tools only (read files, search code, search official docs/web as needed). Do NOT modify, create, or delete any project files.`,
+    `3. Form your own concrete engineering assessment before seeing any peer opinion, **citing the primary source for every factual claim** (exact \`path:line\`, symbol, or official doc URL/section).`,
+    `4. Keep your response focused, high-signal, and concise (roughly 150-350 words unless code snippets are essential).`,
+    `5. End your response with these EXACT two lines at the very bottom:`,
     `POSITION: <1-sentence summary of your recommended option/approach>`,
     `STANCE: PROPOSE`,
   ].join("\n");
@@ -451,7 +452,7 @@ export function buildDebateRoundPrompt(params: {
       : "";
 
   return [
-    `## Council Round ${params.round} of ${params.maxRounds} — Cross-Examination & Convergence`,
+    `## Council Round ${params.round} of ${params.maxRounds} — Primary-Source Cross-Examination`,
     `Topic: ${params.topic}`,
     humanBlock,
     ``,
@@ -460,27 +461,28 @@ export function buildDebateRoundPrompt(params: {
     peerBlocks,
     ``,
     `## Instructions for Round ${params.round}`,
-    `1. Address the other agents directly by name. Verify any disputed claims using read-only tools if needed (do NOT edit any files).`,
-    `2. Challenge weak assumptions, missing edge cases, or over-engineering — OR concede explicitly if another agent presented stronger evidence.`,
-    `3. Work toward converging on the single strongest recommendation (or hybrid) grounded in evidence.`,
+    `1. Address the other agents directly by name. Audit their claims against **primary sources** (repo source code, official docs, specs, first-party APIs) using read-only tools if needed (do NOT edit any files).`,
+    `2. Challenge uncited assertions, secondary-source misconceptions, missing edge cases, or over-engineering — OR concede explicitly if another agent presented stronger primary-source evidence. Cite the owning source for every new factual claim.`,
+    `3. Work toward converging on the single strongest recommendation grounded in verified primary sources.`,
     `4. Keep your rebuttal sharp and concise (120-280 words).`,
     `5. End your response with these EXACT two lines at the very bottom:`,
     `POSITION: <1-sentence summary of the specific option you now back>`,
-    `STANCE: <AGREE if the council now aligns on the core recommendation with no blocking objections, or CHALLENGE if a substantive technical disagreement remains>`,
+    `STANCE: <AGREE if the council now aligns on primary-source-verified evidence with no blocking objections, or CHALLENGE if a substantive technical disagreement remains>`,
   ].join("\n");
 }
 
 export function buildSynthesisPrompt(topic: string, transcriptMd: string): string {
   return [
-    `You are the lead synthesizer concluding a 3-agent technical council debate.`,
+    `You are the lead synthesizer concluding a 3-agent primary-source technical council debate.`,
     `Topic: ${topic}`,
     ``,
     `Full debate transcript:`,
     transcriptMd,
     ``,
-    `Write a clear, actionable Final Council Verdict containing:`,
+    `Write a clear, self-contained Markdown research synthesis citing each factual claim's primary source (\`path:line\`, symbol, or official doc URL/section):`,
     `1. **Recommended Option**: The winning approach and concrete implementation guidance.`,
-    `2. **Why It Won**: Key evidence and insights surfaced during cross-examination.`,
-    `3. **Trade-offs / Dissent**: Any remaining caveats or minority concerns worth noting.`,
+    `2. **Primary-Source Evidence & Why It Won**: Verified facts from source code, official docs, and specs surfaced during cross-examination.`,
+    `3. **Trade-offs / Dissent**: Rejected alternatives, caveats, or minority concerns worth noting.`,
+    `4. **Sources**: Bullet list of the primary sources (repo files and official docs/specs) verified by the council.`,
   ].join("\n");
 }

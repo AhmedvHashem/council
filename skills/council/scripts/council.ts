@@ -164,10 +164,10 @@ Usage:
   1. Coordinated mode (driven turn-by-turn by whichever agent you are currently using):
      council start  --coordinator <agy|claude|codex> --topic "<question>" --take-file <file> [--cwd <dir>] [--max-rounds 3] [--no-open]
      council round  --session <id> --take-file <file>
-     council finish --session <id> --summary-file <file> [--consensus true|false]
+     council finish --session <id> --summary-file <file> [--save-to <repo-doc.md>] [--consensus true|false]
 
   2. Standalone mode (spawns all 3 agents autonomously from your terminal):
-     council ask "<question>" [--lead <agy|claude|codex>] [--cwd <dir>] [--max-rounds 3] [--no-open] [--json]
+     council ask "<question>" [--lead <agy|claude|codex>] [--cwd <dir>] [--max-rounds 3] [--save-to <repo-doc.md>] [--no-open] [--json]
 
   3. Utilities:
      council status --session <id>
@@ -309,7 +309,13 @@ async function main() {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ summary, consensusReached: consensusFlag }),
     });
-    const data = await res.json();
+    const data = (await res.json()) as any;
+    if (typeof flags["save-to"] === "string" && flags["save-to"].trim()) {
+      const targetPath = resolve(expandHome(flags["save-to"].trim()));
+      mkdirSync(join(targetPath, ".."), { recursive: true });
+      writeFileSync(targetPath, summary + "\n", "utf-8");
+      data.savedNotePath = targetPath;
+    }
     console.log(JSON.stringify(data, null, 2));
     return;
   }
@@ -366,6 +372,12 @@ async function main() {
       signal: AbortSignal.timeout(1_200_000),
     });
     const data = (await res.json()) as any;
+    if (typeof flags["save-to"] === "string" && flags["save-to"].trim() && data.finalSummary) {
+      const targetPath = resolve(expandHome(flags["save-to"].trim()));
+      mkdirSync(join(targetPath, ".."), { recursive: true });
+      writeFileSync(targetPath, String(data.finalSummary).trim() + "\n", "utf-8");
+      data.savedNotePath = targetPath;
+    }
     if (flags.json) {
       console.log(JSON.stringify(data, null, 2));
     } else {

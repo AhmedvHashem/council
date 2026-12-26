@@ -1,6 +1,6 @@
 {
   "name": "council",
-  "version": "1.0.1",
+  "version": "1.1.0",
   "description": "Real-time 3-agent research and debate council across Antigravity (agy), Claude Code (claude), and Codex (codex) with a live SSE browser debate room.",
   "type": "module",
   "license": "MIT",

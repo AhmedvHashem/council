@@ -210,12 +210,12 @@ function buildCatchupPromptForPeer(peer: AgentId, round: number): string {
     ``,
     `## Your Instructions for Round ${round}`,
     `1. Engage directly with the other council members by name (e.g. @${AGENTS.agy.name}, @${AGENTS.claude.name}, @${AGENTS.codex.name}).`,
-    `2. Verify any disputed claims using read-only tools if helpful (do NOT edit or create project files).`,
-    `3. Challenge weak assumptions, blind spots, or unnecessary complexity — OR concede explicitly where a peer's evidence is stronger and refine toward the best consensus option.`,
+    `2. Audit disputed or uncited claims against **high-trust primary sources** (repo source code, official vendor docs, specs/RFCs, first-party APIs) using read-only tools — never secondary summaries (do NOT edit or create project files).`,
+    `3. Challenge uncited assumptions, secondary-source misconceptions, blind spots, or unnecessary complexity — OR concede explicitly where a peer's primary-source evidence is stronger. Cite the owning source (\`path:line\` or official URL) for every factual claim.`,
     `4. Keep your response focused and high-signal (120-280 words).`,
     `5. End your response with these EXACT two lines at the very bottom:`,
     `POSITION: <1-sentence summary of the specific option/design you now back>`,
-    `STANCE: <AGREE if the council has converged on the core approach with no blocking disagreement, or CHALLENGE if a substantive technical point still needs debate>`,
+    `STANCE: <AGREE if the council has converged on primary-source-verified evidence with no blocking disagreement, or CHALLENGE if a substantive technical point still needs debate>`,
   ].join("\n");
 }
 
