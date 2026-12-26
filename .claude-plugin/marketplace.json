@@ -1,0 +1,17 @@
+{
+  "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
+  "name": "council",
+  "description": "Real-time 3-agent research and debate council across Antigravity, Claude Code, and Codex.",
+  "owner": {
+    "name": "Ahmed Hashem",
+    "url": "https://github.com/AhmedvHashem"
+  },
+  "plugins": [
+    {
+      "name": "council",
+      "description": "Convene Antigravity, Claude Code, and Codex in a real-time multi-round browser debate room until consensus.",
+      "source": "./",
+      "category": "productivity"
+    }
+  ]
+}

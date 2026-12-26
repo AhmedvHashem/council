@@ -1,0 +1,18 @@
+{
+  "name": "council",
+  "displayName": "Council",
+  "version": "1.0.0",
+  "description": "Real-time 3-agent research and debate council across Antigravity, Claude Code, and Codex with a live SSE browser debate room.",
+  "logo": "assets/logo.svg",
+  "author": {
+    "name": "Ahmed Hashem",
+    "url": "https://github.com/AhmedvHashem"
+  },
+  "homepage": "https://github.com/AhmedvHashem/council",
+  "repository": "https://github.com/AhmedvHashem/council",
+  "suggestedPrompts": [
+    "Use council to research the best architecture for this feature and report back once all agents agree",
+    "Run a council debate comparing two technical approaches for this codebase",
+    "Ask the council to review this module for subtle edge cases and converge on a fix"
+  ]
+}

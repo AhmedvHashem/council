@@ -1,0 +1,19 @@
+{
+  "name": "council",
+  "version": "1.0.0",
+  "description": "Real-time 3-agent research and debate council across Antigravity (agy), Claude Code (claude), and Codex (codex) with a live SSE browser debate room.",
+  "type": "module",
+  "license": "MIT",
+  "author": "Ahmed Hashem (https://github.com/AhmedvHashem)",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/AhmedvHashem/council.git"
+  },
+  "bin": {
+    "council": "./bin/council"
+  },
+  "scripts": {
+    "council": "bun skills/council/scripts/council.ts",
+    "install-cli": "bun skills/council/scripts/council.ts install-cli"
+  }
+}
