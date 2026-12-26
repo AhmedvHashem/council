@@ -1,18 +1,15 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import {
-  AGENTS,
-  ALL_AGENTS,
-  type AgentId,
   type DebateSessionState,
   type DebateTurn,
+  type SeatConfig,
   type Stance,
 } from "./types";
 import {
-  buildRound1PeerPrompt,
-  buildSynthesisPrompt,
+  buildRound1SeatPrompt,
   parseFooter,
-  runAgentTurn,
+  runCliSeatTurn,
 } from "./runners";
 import { renderDebateHtml } from "./ui";
 
@@ -25,24 +22,24 @@ if (dirIdx === -1 || !args[dirIdx + 1]) {
 const sessionDir = args[dirIdx + 1];
 const portIdx = args.indexOf("--port");
 const requestedPort = portIdx !== -1 && args[portIdx + 1] ? Number(args[portIdx + 1]) : 0;
+
 const initConfig = JSON.parse(readFileSync(join(sessionDir, "init.json"), "utf-8")) as {
   sessionId: string;
   topic: string;
   cwd: string;
-  mode: "coordinated" | "standalone";
-  coordinator: AgentId;
-  participants: AgentId[];
+  coordinatorSeatId: string;
+  seats: SeatConfig[];
   maxRounds: number;
   transcriptMdPath: string;
   transcriptHtmlPath: string;
 };
 
 const now = Date.now();
-const statuses: DebateSessionState["statuses"] = {} as any;
-for (const a of ALL_AGENTS) {
-  statuses[a] = {
-    agent: a,
-    role: a === initConfig.coordinator ? "coordinator" : "peer",
+const initialStatuses: DebateSessionState["statuses"] = {};
+for (const seat of initConfig.seats) {
+  initialStatuses[seat.seatId] = {
+    seatId: seat.seatId,
+    kind: seat.kind,
     state: "idle",
     activity: "Ready",
     updatedAt: now,
@@ -56,14 +53,13 @@ const state: DebateSessionState = existsSync(existingStatePath)
       sessionId: initConfig.sessionId,
       topic: initConfig.topic,
       cwd: initConfig.cwd,
-      mode: initConfig.mode,
-      coordinator: initConfig.coordinator,
-      participants: initConfig.participants,
+      coordinatorSeatId: initConfig.coordinatorSeatId,
+      seats: initConfig.seats,
       currentRound: 0,
       maxRounds: initConfig.maxRounds,
       phase: "starting",
       consensusReached: false,
-      statuses,
+      statuses: initialStatuses,
       turns: [],
       interjections: [],
       port: 0,
@@ -74,12 +70,17 @@ const state: DebateSessionState = existsSync(existingStatePath)
       updatedAt: now,
     };
 
-// Track how many turns each peer has already seen in its resumed CLI thread
-const lastSeenTurnIndex: Record<AgentId, number> = {
-  agy: 0,
-  claude: 0,
-  codex: 0,
-};
+const seatMap = new Map<string, SeatConfig>(
+  state.seats.map((s) => [s.seatId, s])
+);
+
+// Track exact turn IDs each seat has already received in prior prompts
+const seenTurnIds = new Map<string, Set<string>>();
+for (const s of state.seats) {
+  seenTurnIds.set(s.seatId, new Set<string>());
+}
+
+let activeCliWavePromise: Promise<DebateTurn[]> | null = null;
 
 const sseClients = new Set<ReadableStreamDefaultController<Uint8Array>>();
 const encoder = new TextEncoder();
@@ -94,14 +95,21 @@ function resetShutdownTimer(ms = 20 * 60 * 1000) {
 }
 resetShutdownTimer();
 
+function getCoordinatorSeat(): SeatConfig {
+  return seatMap.get(state.coordinatorSeatId) || state.seats[0];
+}
+
 export function generateMarkdownTranscript(s: DebateSessionState): string {
+  const coord = s.seats.find((x) => x.seatId === s.coordinatorSeatId) || s.seats[0];
   const lines: string[] = [
     `# Agents Council Debate`,
     ``,
     `- **Topic:** ${s.topic}`,
     `- **Workspace:** \`${s.cwd}\``,
-    `- **Coordinator:** ${AGENTS[s.coordinator].name} (\`${s.coordinator}\`)`,
-    `- **Participants:** ${s.participants.map((p) => AGENTS[p].name).join(", ")}`,
+    `- **Coordinator:** ${coord.label} (\`${coord.seatId}\`)`,
+    `- **Seats (${s.seats.length}):** ${s.seats
+      .map((p) => `${p.label} [${p.kind}]`)
+      .join(", ")}`,
     `- **Status:** ${s.phase}${s.consensusReached ? " (Consensus Reached)" : ""}`,
     `- **Date:** ${new Date(s.createdAt).toISOString()}`,
     ``,
@@ -120,7 +128,7 @@ export function generateMarkdownTranscript(s: DebateSessionState): string {
   for (const r of [...rounds.keys()].sort((a, b) => a - b)) {
     lines.push(
       r === 1
-        ? `## Round 1 — Blind Independent Research`
+        ? `## Round 1 — Blind Primary-Source Research`
         : `## Round ${r} — Cross-Examination & Convergence`,
       ``
     );
@@ -131,7 +139,9 @@ export function generateMarkdownTranscript(s: DebateSessionState): string {
         lines.push(`> **Position:** ${t.position}`);
       }
       if (t.tools.length > 0) {
-        lines.push(`> *Research actions (${t.tools.length}):* ${t.tools.slice(0, 8).join("; ")}`);
+        lines.push(
+          `> *Research actions (${t.tools.length}):* ${t.tools.slice(0, 8).join("; ")}`
+        );
       }
       lines.push(``, (t.cleanText || t.text).trim(), ``);
     }
@@ -175,11 +185,29 @@ function scheduleBroadcast(immediate = false) {
   }
 }
 
-function buildCatchupPromptForPeer(peer: AgentId, round: number): string {
-  const startIdx = lastSeenTurnIndex[peer] || 0;
-  const unseenTurns = state.turns
-    .slice(startIdx)
-    .filter((t) => t.speaker !== peer && t.speaker !== "human" && !t.streaming);
+function consumeInterjectionsForRound(round: number): string[] {
+  const pending: string[] = [];
+  for (const ij of state.interjections) {
+    if (!ij.deliveredInRound) {
+      ij.deliveredInRound = round;
+      pending.push(ij.text);
+    }
+  }
+  return pending;
+}
+
+function buildCatchupPromptForSeat(seat: SeatConfig, round: number): string {
+  const seen = seenTurnIds.get(seat.seatId)!;
+  const unseenTurns = state.turns.filter(
+    (t) =>
+      t.speaker !== seat.seatId &&
+      t.speaker !== "human" &&
+      !t.streaming &&
+      !seen.has(t.id)
+  );
+  for (const t of unseenTurns) {
+    seen.add(t.id);
+  }
 
   const unseenBlocks = unseenTurns
     .map((t) => {
@@ -191,17 +219,23 @@ function buildCatchupPromptForPeer(peer: AgentId, round: number): string {
     })
     .join("\n\n---\n\n");
 
-  const undeliveredHuman = state.interjections
+  const roundHumanSteers = state.interjections
     .filter((ij) => ij.deliveredInRound === round)
     .map((ij) => `- "${ij.text}"`);
 
   const humanSection =
-    undeliveredHuman.length > 0
-      ? `\n## Live Human Steer (High Priority)\n${undeliveredHuman.join("\n")}\n`
+    roundHumanSteers.length > 0
+      ? `\n## Live Human Steer (High Priority)\n${roundHumanSteers.join("\n")}\n`
       : "";
 
+  const otherNames = state.seats
+    .filter((s) => s.seatId !== seat.seatId)
+    .map((s) => `@${s.label}`)
+    .join(", ");
+
   return [
-    `## Council Round ${round} of ${state.maxRounds} — Real-Time Cross-Examination`,
+    `## Council Round ${round} of ${state.maxRounds} — Real-Time Primary-Source Cross-Examination`,
+    `You are **${seat.label}** in a ${state.seats.length}-seat council.`,
     `Topic: ${state.topic}`,
     humanSection,
     `Here are the new arguments and findings from the other council members since your last turn:`,
@@ -209,66 +243,108 @@ function buildCatchupPromptForPeer(peer: AgentId, round: number): string {
     unseenBlocks || "*(No new peer messages)*",
     ``,
     `## Your Instructions for Round ${round}`,
-    `1. Engage directly with the other council members by name (e.g. @${AGENTS.agy.name}, @${AGENTS.claude.name}, @${AGENTS.codex.name}).`,
+    `1. Engage directly with the other council members by name (${otherNames}).`,
     `2. Audit disputed or uncited claims against **high-trust primary sources** (repo source code, official vendor docs, specs/RFCs, first-party APIs) using read-only tools — never secondary summaries (do NOT edit or create project files).`,
     `3. Challenge uncited assumptions, secondary-source misconceptions, blind spots, or unnecessary complexity — OR concede explicitly where a peer's primary-source evidence is stronger. Cite the owning source (\`path:line\` or official URL) for every factual claim.`,
     `4. Keep your response focused and high-signal (120-280 words).`,
     `5. End your response with these EXACT two lines at the very bottom:`,
     `POSITION: <1-sentence summary of the specific option/design you now back>`,
-    `STANCE: <AGREE if the council has converged on primary-source-verified evidence with no blocking disagreement, or CHALLENGE if a substantive technical point still needs debate>`,
+    `STANCE: <AGREE if the entire council has converged on primary-source-verified evidence with no blocking disagreement, or CHALLENGE if a substantive technical point still needs debate>`,
   ].join("\n");
 }
 
-async function runPeersInParallel(peers: AgentId[], round: number): Promise<DebateTurn[]> {
-  // Capture snapshot length BEFORE adding this parallel wave's placeholders
-  const snapshotBeforeWave = state.turns.length;
-
-  const placeholders: Record<AgentId, DebateTurn> = {} as any;
-  for (const peer of peers) {
-    const turn: DebateTurn = {
-      id: `r${round}-${peer}-${Date.now()}`,
+function recordCompletedTurn(
+  seat: SeatConfig,
+  round: number,
+  rawTake: string,
+  defaultStance: Stance,
+  tools: string[] = []
+): DebateTurn {
+  const parsed = parseFooter(rawTake, defaultStance);
+  let turn = state.turns.find((t) => t.round === round && t.speaker === seat.seatId);
+  if (!turn) {
+    turn = {
+      id: `r${round}-${seat.seatId}-${Date.now()}`,
       round,
-      speaker: peer,
-      speakerName: AGENTS[peer].name,
-      role: peer === state.coordinator ? "coordinator" : "peer",
+      speaker: seat.seatId,
+      speakerName: seat.label,
+      role: seat.kind,
+      text: rawTake,
+      cleanText: parsed.cleanText,
+      stance: parsed.stance,
+      position: parsed.position,
+      tools,
+      streaming: false,
+      startedAt: Date.now(),
+      completedAt: Date.now(),
+    };
+    state.turns.push(turn);
+  } else {
+    turn.text = rawTake;
+    turn.cleanText = parsed.cleanText;
+    turn.stance = parsed.stance;
+    turn.position = parsed.position;
+    if (tools.length > 0) turn.tools = tools;
+    turn.streaming = false;
+    turn.completedAt = Date.now();
+    turn.durationMs = turn.completedAt - turn.startedAt;
+  }
+
+  state.statuses[seat.seatId].state = "done";
+  state.statuses[seat.seatId].activity = `Completed Round ${round}`;
+  state.statuses[seat.seatId].stance = parsed.stance;
+  state.statuses[seat.seatId].position = parsed.position;
+  state.statuses[seat.seatId].updatedAt = Date.now();
+  return turn;
+}
+
+function startCliSeatsBackground(
+  cliSeats: SeatConfig[],
+  promptsBySeat: Map<string, string>,
+  round: number
+): Promise<DebateTurn[]> {
+  if (cliSeats.length === 0) return Promise.resolve([]);
+
+  const placeholders = new Map<string, DebateTurn>();
+  for (const seat of cliSeats) {
+    const turn: DebateTurn = {
+      id: `r${round}-${seat.seatId}-${Date.now()}`,
+      round,
+      speaker: seat.seatId,
+      speakerName: seat.label,
+      role: "cli",
       text: "",
       cleanText: "",
       tools: [],
       streaming: true,
       startedAt: Date.now(),
     };
-    placeholders[peer] = turn;
+    placeholders.set(seat.seatId, turn);
     state.turns.push(turn);
-    state.statuses[peer].state = "thinking";
-    state.statuses[peer].activity = `Starting Round ${round}...`;
+    state.statuses[seat.seatId].state = "thinking";
+    state.statuses[seat.seatId].activity = `Starting Round ${round}...`;
   }
   scheduleBroadcast(true);
 
-  const results = await Promise.all(
-    peers.map(async (peer) => {
-      const turn = placeholders[peer];
-      const prompt =
-        round === 1
-          ? buildRound1PeerPrompt(state.topic, state.cwd)
-          : buildCatchupPromptForPeer(peer, round);
-
-      // Update lastSeenTurnIndex to the snapshot before this parallel wave,
-      // plus once this wave finishes we only exclude `peer` itself on future catchups
-      const res = await runAgentTurn({
-        agent: peer,
+  return Promise.all(
+    cliSeats.map(async (seat) => {
+      const turn = placeholders.get(seat.seatId)!;
+      const prompt = promptsBySeat.get(seat.seatId)!;
+      const res = await runCliSeatTurn({
+        seat,
         prompt,
         cwd: state.cwd,
         sessionDir,
         round,
-        remoteSessionId: state.statuses[peer].remoteSessionId,
+        remoteSessionId: state.statuses[seat.seatId].remoteSessionId,
         callbacks: {
           onSessionId: (sid) => {
-            state.statuses[peer].remoteSessionId = sid;
+            state.statuses[seat.seatId].remoteSessionId = sid;
           },
           onStatus: (st, act) => {
-            state.statuses[peer].state = st;
-            state.statuses[peer].activity = act;
-            state.statuses[peer].updatedAt = Date.now();
+            state.statuses[seat.seatId].state = st;
+            state.statuses[seat.seatId].activity = act;
+            state.statuses[seat.seatId].updatedAt = Date.now();
             scheduleBroadcast(false);
           },
           onTool: (toolLabel) => {
@@ -282,8 +358,6 @@ async function runPeersInParallel(peers: AgentId[], round: number): Promise<Deba
         },
       });
 
-      lastSeenTurnIndex[peer] = snapshotBeforeWave;
-
       turn.text = res.text;
       turn.cleanText = res.cleanText;
       turn.stance = res.stance;
@@ -294,58 +368,90 @@ async function runPeersInParallel(peers: AgentId[], round: number): Promise<Deba
       turn.durationMs = res.durationMs;
       turn.error = res.error;
 
-      state.statuses[peer].state = res.error ? "error" : "done";
-      state.statuses[peer].activity = res.error
+      state.statuses[seat.seatId].state = res.error ? "error" : "done";
+      state.statuses[seat.seatId].activity = res.error
         ? `Error: ${res.error.slice(0, 60)}`
         : `Completed Round ${round}`;
-      state.statuses[peer].stance = res.stance;
-      state.statuses[peer].position = res.position;
-      state.statuses[peer].updatedAt = Date.now();
+      state.statuses[seat.seatId].stance = res.stance;
+      state.statuses[seat.seatId].position = res.position;
+      state.statuses[seat.seatId].updatedAt = Date.now();
 
       persistFiles(false);
       scheduleBroadcast(true);
       return turn;
     })
   );
-
-  return results;
 }
 
-function recordCoordinatorTurn(round: number, rawTake: string, defaultStance: Stance): DebateTurn {
-  const parsed = parseFooter(rawTake, defaultStance);
-  const turn: DebateTurn = {
-    id: `r${round}-${state.coordinator}-${Date.now()}`,
-    round,
-    speaker: state.coordinator,
-    speakerName: AGENTS[state.coordinator].name,
-    role: "coordinator",
-    text: rawTake,
-    cleanText: parsed.cleanText,
-    stance: parsed.stance,
-    position: parsed.position,
-    tools: [],
-    streaming: false,
-    startedAt: Date.now(),
-    completedAt: Date.now(),
-  };
-  state.turns.push(turn);
-  state.statuses[state.coordinator].state = "done";
-  state.statuses[state.coordinator].activity = `Posted Round ${round} position`;
-  state.statuses[state.coordinator].stance = parsed.stance;
-  state.statuses[state.coordinator].position = parsed.position;
-  state.statuses[state.coordinator].updatedAt = Date.now();
-  return turn;
-}
+function buildRoundSummaryResponse() {
+  const round = state.currentRound;
+  const coordSeat = getCoordinatorSeat();
+  const roundTurns = state.turns.filter(
+    (t) => t.round === round && t.speaker !== "human"
+  );
+  const peerTurns = roundTurns.filter((t) => t.speaker !== coordSeat.seatId);
+  const coordTurn = roundTurns.find((t) => t.speaker === coordSeat.seatId);
 
-function consumeInterjectionsForRound(round: number): string[] {
-  const pending: string[] = [];
-  for (const ij of state.interjections) {
-    if (!ij.deliveredInRound) {
-      ij.deliveredInRound = round;
-      pending.push(ij.text);
-    }
+  const pendingNativeSeats = state.seats
+    .filter((s) => s.kind === "native")
+    .filter((s) => {
+      const t = roundTurns.find((x) => x.speaker === s.seatId);
+      return !t || t.streaming;
+    })
+    .map((s) => s.seatId);
+
+  const allPeersDone =
+    pendingNativeSeats.length === 0 && peerTurns.every((t) => !t.streaming);
+  const allPeersAgreed =
+    allPeersDone &&
+    peerTurns.length > 0 &&
+    peerTurns.every((t) => t.stance === "AGREE");
+  const unanimousAgree = allPeersAgreed && coordTurn?.stance === "AGREE";
+
+  if (round >= 2 && allPeersAgreed) {
+    state.consensusReached = true;
   }
-  return pending;
+
+  const shouldFinish =
+    (round >= 2 && allPeersAgreed) || round >= state.maxRounds;
+
+  if (allPeersDone) {
+    state.phase = state.consensusReached ? "consensus" : "awaiting_coordinator";
+    state.statuses[coordSeat.seatId].state = "thinking";
+    state.statuses[coordSeat.seatId].activity = shouldFinish
+      ? "Synthesizing Final Council Verdict..."
+      : `Reviewing Round ${round} & preparing Round ${round + 1}...`;
+    persistFiles(false);
+    scheduleBroadcast(true);
+  }
+
+  const pendingInterjections = state.interjections
+    .filter((ij) => !ij.deliveredInRound)
+    .map((ij) => ij.text);
+
+  return {
+    ok: true,
+    sessionId: state.sessionId,
+    url: state.url,
+    round,
+    maxRounds: state.maxRounds,
+    pendingNativeSeats,
+    allPeersAgreed,
+    unanimousAgree,
+    consensusReached: state.consensusReached,
+    shouldFinish,
+    transcriptMdPath: state.transcriptMdPath,
+    peers: peerTurns.map((t) => ({
+      seatId: t.speaker,
+      name: t.speakerName,
+      role: t.role,
+      stance: t.stance,
+      position: t.position,
+      response: t.cleanText,
+      toolsUsed: t.tools.length,
+    })),
+    pendingInterjections,
+  };
 }
 
 const server = Bun.serve({
@@ -437,99 +543,73 @@ const server = Bun.serve({
       return Response.json({ ok: true });
     }
 
-    // Coordinated Mode Round 1: Coordinator posts blind Round 1 take, Peers run Round 1 in parallel
-    if (req.method === "POST" && url.pathname === "/api/start") {
+    // Begin Round R: posts Coordinator's Round R take, prepares Native seat prompts, and kicks off CLI seats concurrently
+    if (req.method === "POST" && url.pathname === "/api/begin-round") {
       srv.timeout(req, 0);
-      const body = (await req.json()) as { coordinatorTake: string };
-      state.currentRound = 1;
-      state.phase = "debating";
-
-      // Run peers first or record coordinator after capturing blind index so peers don't see coordinator R1 during R1!
-      const peers = state.participants.filter((a) => a !== state.coordinator);
-      const peerPromise = runPeersInParallel(peers, 1);
-
-      // Post Coordinator's blind Round 1 card to the UI right away (peers already built their blind R1 prompt!)
-      if (body.coordinatorTake && body.coordinatorTake.trim()) {
-        recordCoordinatorTurn(1, body.coordinatorTake.trim(), "PROPOSE");
-        persistFiles(false);
-        scheduleBroadcast(true);
+      if (activeCliWavePromise) {
+        await activeCliWavePromise;
       }
 
-      const peerTurns = await peerPromise;
-      // Ensure peers see Coordinator's Round 1 turn on Round 2 catchup!
-      for (const p of peers) {
-        lastSeenTurnIndex[p] = 0;
-      }
-
-      state.phase = "awaiting_coordinator";
-      state.statuses[state.coordinator].state = "thinking";
-      state.statuses[state.coordinator].activity =
-        "Reviewing Round 1 findings & preparing Round 2 cross-examination...";
-      persistFiles(false);
-      scheduleBroadcast(true);
-
-      const pendingInterjections = state.interjections
-        .filter((ij) => !ij.deliveredInRound)
-        .map((ij) => ij.text);
-
-      return Response.json({
-        ok: true,
-        sessionId: state.sessionId,
-        url: state.url,
-        round: 1,
-        maxRounds: state.maxRounds,
-        transcriptMdPath: state.transcriptMdPath,
-        peers: peerTurns.map((t) => ({
-          agent: t.speaker,
-          name: t.speakerName,
-          stance: t.stance,
-          position: t.position,
-          response: t.cleanText,
-          toolsUsed: t.tools.length,
-        })),
-        pendingInterjections,
-      });
-    }
-
-    // Coordinated Mode Round 2..N
-    if (req.method === "POST" && url.pathname === "/api/round") {
-      srv.timeout(req, 0);
-      const body = (await req.json()) as { coordinatorTake: string };
+      const body = (await req.json()) as { coordinatorTake: string; wait?: boolean };
       const round = state.currentRound + 1;
       state.currentRound = round;
       state.phase = "debating";
 
       consumeInterjectionsForRound(round);
-      const coordTurn = recordCoordinatorTurn(round, body.coordinatorTake.trim(), "CHALLENGE");
+
+      const coordSeat = getCoordinatorSeat();
+      const nativeSeats = state.seats.filter((s) => s.kind === "native");
+      const cliSeats = state.seats.filter((s) => s.kind === "cli");
+      const allLabels = state.seats.map((s) => s.label);
+      const promptsBySeat = new Map<string, string>();
+
+      if (round === 1) {
+        // Round 1 is blind: build peer prompts BEFORE recording Coordinator's Round 1 turn
+        for (const s of [...nativeSeats, ...cliSeats]) {
+          promptsBySeat.set(
+            s.seatId,
+            buildRound1SeatPrompt(state.topic, state.cwd, s.label, allLabels)
+          );
+        }
+        recordCompletedTurn(coordSeat, 1, body.coordinatorTake.trim(), "PROPOSE");
+      } else {
+        // Round >= 2: record Coordinator's new turn FIRST so peers cross-examine it along with peers' Round R-1 turns
+        recordCompletedTurn(coordSeat, round, body.coordinatorTake.trim(), "CHALLENGE");
+        for (const s of [...nativeSeats, ...cliSeats]) {
+          promptsBySeat.set(s.seatId, buildCatchupPromptForSeat(s, round));
+        }
+      }
+
+      // Create streaming placeholder cards in the Browser Debate Room for native subagents
+      for (const ns of nativeSeats) {
+        state.turns.push({
+          id: `r${round}-${ns.seatId}-${Date.now()}`,
+          round,
+          speaker: ns.seatId,
+          speakerName: ns.label,
+          role: "native",
+          text: "",
+          cleanText: "",
+          tools: [],
+          streaming: true,
+          startedAt: Date.now(),
+        });
+        state.statuses[ns.seatId].state = "thinking";
+        state.statuses[ns.seatId].activity = `Running native subagent (Round ${round})...`;
+        state.statuses[ns.seatId].updatedAt = Date.now();
+      }
+
       persistFiles(false);
       scheduleBroadcast(true);
 
-      const peers = state.participants.filter((a) => a !== state.coordinator);
-      const peerTurns = await runPeersInParallel(peers, round);
-      // Mark all turns up to BEFORE peerTurns as seen, so next round each peer only sees the OTHER peer's R(round) + Coordinator's R(round+1)
-      const coordIdxPlusOne = state.turns.findIndex((t) => t.id === coordTurn.id) + 1;
-      for (const p of peers) {
-        lastSeenTurnIndex[p] = coordIdxPlusOne;
+      // Start CLI seats concurrently in the background
+      activeCliWavePromise = startCliSeatsBackground(cliSeats, promptsBySeat, round);
+
+      if (body.wait && nativeSeats.length === 0) {
+        await activeCliWavePromise;
+        activeCliWavePromise = null;
+        return Response.json(buildRoundSummaryResponse());
       }
-
-      const allPeersAgreed = peerTurns.every((t) => t.stance === "AGREE");
-      const unanimousAgree = allPeersAgreed && coordTurn.stance === "AGREE";
-      if (allPeersAgreed) {
-        state.consensusReached = true;
-      }
-
-      state.phase = state.consensusReached ? "consensus" : "awaiting_coordinator";
-      state.statuses[state.coordinator].state = "thinking";
-      state.statuses[state.coordinator].activity =
-        allPeersAgreed || round >= state.maxRounds
-          ? "Synthesizing Final Council Verdict..."
-          : `Reviewing Round ${round} & preparing Round ${round + 1}...`;
-      persistFiles(false);
-      scheduleBroadcast(true);
-
-      const pendingInterjections = state.interjections
-        .filter((ij) => !ij.deliveredInRound)
-        .map((ij) => ij.text);
 
       return Response.json({
         ok: true,
@@ -537,110 +617,87 @@ const server = Bun.serve({
         url: state.url,
         round,
         maxRounds: state.maxRounds,
-        allPeersAgreed,
-        unanimousAgree,
-        consensusReached: state.consensusReached,
-        shouldFinish: allPeersAgreed || round >= state.maxRounds,
-        peers: peerTurns.map((t) => ({
-          agent: t.speaker,
-          name: t.speakerName,
-          stance: t.stance,
-          position: t.position,
-          response: t.cleanText,
-          toolsUsed: t.tools.length,
+        nativeTasks: nativeSeats.map((ns) => ({
+          seatId: ns.seatId,
+          label: ns.label,
+          provider: ns.provider,
+          model: ns.model,
+          modelAlias: ns.modelAlias,
+          prompt: promptsBySeat.get(ns.seatId)!,
         })),
-        pendingInterjections,
+        cliSeatsRunning: cliSeats.map((cs) => ({
+          seatId: cs.seatId,
+          label: cs.label,
+          provider: cs.provider,
+          model: cs.model,
+        })),
       });
     }
 
-    // Coordinated Mode Finish
+    // Relay a Native Subagent's completed Round R turn into the Browser Debate Room
+    if (req.method === "POST" && url.pathname === "/api/post-turn") {
+      srv.timeout(req, 0);
+      const body = (await req.json()) as {
+        seatId: string;
+        take: string;
+        tools?: string[];
+        wait?: boolean;
+      };
+      const seat = seatMap.get(String(body.seatId || "").trim());
+      if (!seat) {
+        return Response.json(
+          { ok: false, error: `Unknown seatId "${body.seatId}". Valid: ${[...seatMap.keys()].join(", ")}` },
+          { status: 400 }
+        );
+      }
+      const round = Math.max(1, state.currentRound);
+      const defaultStance: Stance = round === 1 ? "PROPOSE" : "CHALLENGE";
+      recordCompletedTurn(seat, round, String(body.take || "").trim(), defaultStance, body.tools || []);
+      persistFiles(false);
+      scheduleBroadcast(true);
+
+      if (body.wait) {
+        if (activeCliWavePromise) {
+          await activeCliWavePromise;
+          activeCliWavePromise = null;
+        }
+        return Response.json(buildRoundSummaryResponse());
+      }
+
+      return Response.json({
+        ok: true,
+        seatId: seat.seatId,
+        round,
+        stance: state.statuses[seat.seatId].stance,
+        position: state.statuses[seat.seatId].position,
+      });
+    }
+
+    // Join / await all running CLI seats and return the full Round R outcome
+    if (req.method === "POST" && url.pathname === "/api/await-round") {
+      srv.timeout(req, 0);
+      if (activeCliWavePromise) {
+        await activeCliWavePromise;
+        activeCliWavePromise = null;
+      }
+      return Response.json(buildRoundSummaryResponse());
+    }
+
+    // Conclude council and publish final verdict
     if (req.method === "POST" && url.pathname === "/api/finish") {
+      if (activeCliWavePromise) {
+        await activeCliWavePromise;
+        activeCliWavePromise = null;
+      }
       const body = (await req.json()) as { summary: string; consensusReached?: boolean };
       state.finalSummary = String(body.summary || "").trim();
       if (typeof body.consensusReached === "boolean") {
         state.consensusReached = body.consensusReached;
       }
       state.phase = "finished";
-      for (const p of state.participants) {
-        state.statuses[p].state = "done";
-        state.statuses[p].activity = state.consensusReached
-          ? "Consensus reached ✓"
-          : "Debate concluded ✓";
-      }
-      persistFiles(true);
-      scheduleBroadcast(true);
-      // Keep live server up for 10 minutes so open browser tabs remain interactive, then exit cleanly
-      resetShutdownTimer(10 * 60 * 1000);
-
-      return Response.json({
-        ok: true,
-        sessionId: state.sessionId,
-        url: state.url,
-        consensusReached: state.consensusReached,
-        transcriptMdPath: state.transcriptMdPath,
-        transcriptHtmlPath: state.transcriptHtmlPath,
-      });
-    }
-
-    // Standalone Mode: All 3 agents run autonomously from CLI
-    if (req.method === "POST" && url.pathname === "/api/auto") {
-      srv.timeout(req, 0);
-      state.currentRound = 1;
-      state.phase = "debating";
-      await runPeersInParallel(state.participants, 1);
-      for (const p of state.participants) lastSeenTurnIndex[p] = 0;
-
-      while (state.currentRound < state.maxRounds) {
-        const nextRound = state.currentRound + 1;
-        state.currentRound = nextRound;
-        consumeInterjectionsForRound(nextRound);
-        const beforeWave = state.turns.length;
-        const waveTurns = await runPeersInParallel(state.participants, nextRound);
-        for (const p of state.participants) lastSeenTurnIndex[p] = beforeWave;
-
-        if (waveTurns.every((t) => t.stance === "AGREE")) {
-          state.consensusReached = true;
-          state.phase = "consensus";
-          scheduleBroadcast(true);
-          break;
-        }
-      }
-
-      // Ask lead coordinator CLI to write final synthesis
-      const lead = state.coordinator;
-      state.statuses[lead].state = "streaming";
-      state.statuses[lead].activity = "Writing Final Council Verdict...";
-      scheduleBroadcast(true);
-
-      const synthRes = await runAgentTurn({
-        agent: lead,
-        prompt: buildSynthesisPrompt(state.topic, generateMarkdownTranscript(state)),
-        cwd: state.cwd,
-        sessionDir,
-        round: state.currentRound + 1,
-        remoteSessionId: state.statuses[lead].remoteSessionId,
-        callbacks: {
-          onSessionId: (sid) => {
-            state.statuses[lead].remoteSessionId = sid;
-          },
-          onStatus: (st, act) => {
-            state.statuses[lead].state = st;
-            state.statuses[lead].activity = act;
-            scheduleBroadcast(false);
-          },
-          onTool: () => {},
-          onDelta: (_d, full) => {
-            state.finalSummary = full;
-            scheduleBroadcast(false);
-          },
-        },
-      });
-
-      state.finalSummary = synthRes.cleanText || synthRes.text;
-      state.phase = "finished";
-      for (const p of state.participants) {
-        state.statuses[p].state = "done";
-        state.statuses[p].activity = state.consensusReached
+      for (const s of state.seats) {
+        state.statuses[s.seatId].state = "done";
+        state.statuses[s.seatId].activity = state.consensusReached
           ? "Consensus reached ✓"
           : "Debate concluded ✓";
       }
@@ -652,9 +709,7 @@ const server = Bun.serve({
         ok: true,
         sessionId: state.sessionId,
         url: state.url,
-        roundsRun: state.currentRound,
         consensusReached: state.consensusReached,
-        finalSummary: state.finalSummary,
         transcriptMdPath: state.transcriptMdPath,
         transcriptHtmlPath: state.transcriptHtmlPath,
       });

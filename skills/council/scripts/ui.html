@@ -13,8 +13,6 @@
     --text: #e6edf7;
     --muted: #8b9bb4;
     --agy: #22d3ee;
-    --claude: #f59e0b;
-    --codex: #a78bfa;
     --human: #34d399;
     --agree: #10b981;
     --challenge: #f43f5e;
@@ -40,7 +38,7 @@
     padding: 14px 24px;
   }
   .header-top {
-    max-width: 1320px;
+    max-width: 1400px;
     margin: 0 auto;
     display: flex;
     align-items: center;
@@ -76,7 +74,7 @@
     50% { opacity: 0.4; transform: scale(0.85); }
   }
   .topic-title {
-    max-width: 1320px;
+    max-width: 1400px;
     margin: 8px auto 0;
     font-size: 17px;
     font-weight: 650;
@@ -119,7 +117,7 @@
     border-color: #3b4a68;
   }
   main {
-    max-width: 1320px;
+    max-width: 1400px;
     width: 100%;
     margin: 0 auto;
     padding: 18px 24px 110px;
@@ -127,12 +125,9 @@
   }
   .roster {
     display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 14px;
+    grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+    gap: 13px;
     margin-bottom: 22px;
-  }
-  @media (max-width: 900px) {
-    .roster { grid-template-columns: 1fr; }
   }
   .agent-card {
     background: var(--panel);
@@ -158,15 +153,16 @@
   }
   .agent-name {
     font-weight: 700;
-    font-size: 14px;
+    font-size: 13.5px;
     display: flex;
     align-items: center;
     gap: 7px;
+    flex-wrap: wrap;
   }
   .role-tag {
     font-size: 10px;
     text-transform: uppercase;
-    letter-spacing: 0.06em;
+    letter-spacing: 0.05em;
     padding: 2px 7px;
     border-radius: 999px;
     background: rgba(255,255,255,0.07);
@@ -176,12 +172,21 @@
     background: rgba(34, 211, 238, 0.14);
     color: #67e8f9;
   }
+  .role-tag.native {
+    background: rgba(52, 211, 153, 0.14);
+    color: #6ee7b7;
+  }
+  .role-tag.cli {
+    background: rgba(167, 139, 250, 0.14);
+    color: #c4b5fd;
+  }
   .stance-badge {
     font-size: 11px;
     font-weight: 700;
     padding: 2px 8px;
     border-radius: 6px;
     letter-spacing: 0.04em;
+    flex-shrink: 0;
   }
   .stance-AGREE { background: rgba(16, 185, 129, 0.18); color: #6ee7b7; border: 1px solid rgba(16,185,129,0.4); }
   .stance-CHALLENGE { background: rgba(244, 63, 94, 0.18); color: #fda4af; border: 1px solid rgba(244,63,94,0.4); }
@@ -259,7 +264,7 @@
   }
   .round-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(360px, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(350px, 1fr));
     gap: 14px;
     align-items: start;
   }
@@ -297,6 +302,7 @@
     height: 10px;
     border-radius: 50%;
     background: var(--accent, var(--agy));
+    flex-shrink: 0;
   }
   .turn-meta {
     display: flex;
@@ -410,7 +416,7 @@
     display: none;
   }
   .interject-inner {
-    max-width: 1320px;
+    max-width: 1400px;
     margin: 0 auto;
     display: flex;
     gap: 10px;
@@ -450,10 +456,11 @@
   <div class="header-top">
     <div class="brand">
       <span id="liveDot" class="live-dot"></span>
-      <span>Agents Council · Real-Time Debate Room</span>
+      <span id="brandTitle">Agents Council · Real-Time Debate Room</span>
       <span id="elapsedLabel" style="color:#64748b;"></span>
     </div>
     <div class="header-badges">
+      <span id="seatsPill" class="pill">0 Seats</span>
       <span id="roundPill" class="pill">Initializing...</span>
       <span id="phasePill" class="pill">Starting</span>
       <button id="copyMdBtn" class="btn-small" title="Copy full Markdown transcript">Copy Markdown</button>
@@ -485,8 +492,8 @@
 const STANDALONE = /*__STANDALONE__*/ false;
 let STATE = /*__BOOTSTRAP_STATE__*/ null;
 const OPEN_DETAILS = new Set();
-const ACCENTS = { agy: "#22d3ee", claude: "#f59e0b", codex: "#a78bfa", human: "#34d399" };
-const NAMES = { agy: "Antigravity", claude: "Claude Code", codex: "Codex", human: "You (Live Steer)" };
+const LEGACY_ACCENTS = { agy: "#22d3ee", claude: "#f59e0b", codex: "#a78bfa", human: "#34d399" };
+const LEGACY_NAMES = { agy: "Antigravity", claude: "Claude Code", codex: "Codex", human: "You (Live Steer)" };
 
 if (STANDALONE) {
   const bar = document.getElementById("interjectBar");
@@ -606,9 +613,27 @@ function formatDuration(ms) {
   return Math.floor(s / 60) + "m " + (s % 60) + "s";
 }
 
+function normalizeSeats(state) {
+  if (Array.isArray(state.seats) && state.seats.length > 0) {
+    return state.seats;
+  }
+  // Backward compatibility with v1.x saved sessions
+  return (state.participants || []).map((id) => ({
+    seatId: id,
+    label: LEGACY_NAMES[id] || id,
+    accent: LEGACY_ACCENTS[id] || "#22d3ee",
+    kind: id === state.coordinator ? "coordinator" : "cli",
+  }));
+}
+
 function renderAll() {
   if (!STATE) return;
+  const seats = normalizeSeats(STATE);
+  const seatLookup = {};
+  seats.forEach((s) => { seatLookup[s.seatId] = s; });
+
   document.getElementById("topicTitle").textContent = STATE.topic;
+  document.getElementById("seatsPill").textContent = seats.length + " Seats";
   document.getElementById("roundPill").textContent =
     "Round " + Math.max(1, STATE.currentRound) + " / " + STATE.maxRounds;
 
@@ -631,9 +656,11 @@ function renderAll() {
     liveDot.classList.remove("done");
   }
 
+  const kindLabel = { coordinator: "coordinator", native: "native subagent", cli: "cli stream" };
+
   const rosterEl = document.getElementById("rosterSection");
-  rosterEl.innerHTML = (STATE.participants || []).map((id) => {
-    const st = (STATE.statuses && STATE.statuses[id]) || { state: "idle", activity: "Waiting...", role: "peer" };
+  rosterEl.innerHTML = seats.map((seat) => {
+    const st = (STATE.statuses && STATE.statuses[seat.seatId]) || { state: "idle", activity: "Ready", kind: seat.kind };
     const busy = st.state === "thinking" || st.state === "tool" || st.state === "streaming";
     const stanceHtml = st.stance
       ? '<span class="stance-badge stance-' + escapeHtml(st.stance) + '">' + escapeHtml(st.stance) + "</span>"
@@ -641,12 +668,14 @@ function renderAll() {
     const posHtml = st.position
       ? '<div class="agent-pos" title="' + escapeHtml(st.position) + '"><strong>Position:</strong> ' + escapeHtml(st.position) + "</div>"
       : "";
+    const kClass = seat.kind || st.role || "cli";
+    const kText = kindLabel[kClass] || kClass;
     return (
-      '<div class="agent-card" style="--accent:' + (ACCENTS[id] || "#22d3ee") + '">' +
+      '<div class="agent-card" style="--accent:' + escapeHtml(seat.accent || "#22d3ee") + '">' +
         '<div class="agent-head">' +
           '<div class="agent-name">' +
-            '<span>' + escapeHtml(NAMES[id] || id) + '</span>' +
-            '<span class="role-tag ' + escapeHtml(st.role) + '">' + escapeHtml(st.role) + '</span>' +
+            '<span>' + escapeHtml(seat.label) + '</span>' +
+            '<span class="role-tag ' + escapeHtml(kClass) + '">' + escapeHtml(kText) + '</span>' +
           '</div>' +
           stanceHtml +
         '</div>' +
@@ -659,11 +688,13 @@ function renderAll() {
     );
   }).join("");
 
+  const coordId = STATE.coordinatorSeatId || STATE.coordinator;
+  const coordLabel = (seatLookup[coordId] && seatLookup[coordId].label) || LEGACY_NAMES[coordId] || coordId || "Coordinator";
   const verdictEl = document.getElementById("verdictContainer");
   if (STATE.finalSummary) {
     verdictEl.innerHTML =
       '<div class="verdict-box">' +
-        '<div class="verdict-title"><span>✓ Final Council Verdict (Synthesized by ' + escapeHtml(NAMES[STATE.coordinator] || STATE.coordinator) + ')</span></div>' +
+        '<div class="verdict-title"><span>✓ Final Council Verdict (Synthesized by ' + escapeHtml(coordLabel) + ')</span></div>' +
         '<div class="md-body">' + renderMarkdown(STATE.finalSummary) + '</div>' +
       '</div>';
   } else {
@@ -681,10 +712,11 @@ function renderAll() {
   timelineEl.innerHTML = roundNums.map((rNum) => {
     const rTitle =
       rNum === 1
-        ? "Round 1 — Blind Independent Research"
+        ? "Round 1 — Blind Primary-Source Research"
         : "Round " + rNum + " — Cross-Examination & Convergence";
     const cards = roundsMap.get(rNum).map((t) => {
-      const accent = ACCENTS[t.speaker] || "#38bdf8";
+      const seatInfo = seatLookup[t.speaker];
+      const accent = (seatInfo && seatInfo.accent) || LEGACY_ACCENTS[t.speaker] || "#38bdf8";
       const stanceHtml = t.stance
         ? '<span class="stance-badge stance-' + escapeHtml(t.stance) + '">' + escapeHtml(t.stance) + '</span>'
         : "";
@@ -699,7 +731,7 @@ function renderAll() {
           '<ul class="tools-list">' + t.tools.map((tl) => '<li>' + escapeHtml(tl) + '</li>').join("") + '</ul></details>'
         : "";
       return (
-        '<article class="turn-card ' + (t.speaker === "human" ? "human-card" : "") + '" style="--accent:' + accent + '">' +
+        '<article class="turn-card ' + (t.speaker === "human" ? "human-card" : "") + '" style="--accent:' + escapeHtml(accent) + '">' +
           '<div class="turn-head">' +
             '<div class="turn-speaker">' +
               '<span class="speaker-dot"></span>' +
@@ -709,7 +741,7 @@ function renderAll() {
           '</div>' +
           posBanner +
           '<div class="md-body ' + (t.streaming ? "typing-cursor" : "") + '">' +
-            (bodyText ? renderMarkdown(bodyText) : '<em style="color:#64748b;">Investigating & gathering evidence...</em>') +
+            (bodyText ? renderMarkdown(bodyText) : '<em style="color:#64748b;">Investigating primary sources & gathering evidence...</em>') +
           '</div>' +
           toolsHtml +
         '</article>'
@@ -737,7 +769,6 @@ function renderAll() {
   });
 }
 
-// Render immediately from bootstrapped STATE before SSE even connects
 renderAll();
 
 setInterval(() => {

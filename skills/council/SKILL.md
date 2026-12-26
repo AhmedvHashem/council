@@ -1,85 +1,127 @@
 ---
 name: council
 description: >-
-  Run a real-time 3-agent research and debate council across Antigravity (agy),
-  Claude Code (claude), and OpenAI Codex (codex) against high-trust primary
-  sources, with a live SSE browser debate room and a cited Markdown research
-  note saved in the repo. Use whenever the user wants a topic researched with
-  multiple agent opinions, docs/API/codebase facts cross-verified, a council or
-  panel discussion, peer review, or invokes "council" / "/council".
+  Run a real-time multi-agent research and debate council of any size (2, 3, 5,
+  or more seats) combining your own provider's native subagents (e.g. Fable,
+  Opus, Sonnet; Astra, Sol; Carbon, Neon, Hydrogen) with cross-provider CLI
+  agents across Antigravity (agy), Claude Code (claude), and Codex (codex) in a
+  live SSE Browser Debate Room against high-trust primary sources. Use whenever
+  the user wants multiple agent or model opinions, a council/panel debate, peer
+  review, or invokes "council" / "/council".
 ---
 
-# Council — Primary-Source 3-Agent Research & Debate
+# Council — Real-Time N-Seat Hybrid Research & Debate
 
-Coordinate a multi-round technical research investigation and debate across **Antigravity (`agy`)**, **Claude Code (`claude`)**, and **Codex (`codex`)**. You act as the **Player-Coach Coordinator**: you investigate primary sources independently for Round 1, launch the Live Browser Debate Room (`http://127.0.0.1:<port>`), cross-examine the other two agents in fresh contexts until consensus, and capture the cited findings as a Markdown file in the repository.
+Coordinate a multi-round technical research investigation and debate across **any number of seats ($N \ge 2$)** in a live **Browser Debate Room (`http://127.0.0.1:<port>`)**:
+
+- **Same-provider seats** run as **native subagents** inside your own host environment (zero external CLI cold-start).
+- **Cross-provider seats** stream concurrently in the background via each provider's local CLI (`agy`, `claude`, `codex`).
+- Both can be **freely mixed in the same debate** at any panel size.
 
 ## Core Research Discipline (Primary Sources First)
 
-1. **Primary sources over secondary write-ups:** Every agent (including you) must investigate against **high-trust primary sources** — actual repository source code (`path:line`), official vendor documentation, specs/RFCs, and first-party APIs/schemas — not secondary blog posts, forum summaries, or unverified model recall. Follow every claim back to the source that owns it.
-2. **Cite every factual claim:** Attach the owning source (`path/to/file:line`, symbol, or official doc URL/section) to each claim. Uncited claims are treated as unverified hypotheses during cross-examination.
-3. **Keep the main context lean:** The two peer CLIs automatically start with fresh context windows so their reading legwork stays out of your chat. If your own Round 1 investigation requires heavy multi-file or doc reading and your environment supports background read-only subagents (`research` / `Task`), delegate that reading legwork to a fresh background subagent before drafting your Round 1 brief.
+1. **Primary sources over secondary write-ups:** Every seat (including you) must investigate against **high-trust primary sources** — actual repository source code (`path:line`), official vendor documentation, specs/RFCs, and first-party APIs/schemas — never secondary blog summaries or unverified recall. Follow every claim back to the source that owns it.
+2. **Cite every factual claim:** Attach the owning source (`path/to/file:line`, symbol, or official doc URL/section) to each claim. Uncited claims are challenged during cross-examination.
+3. **Keep your main context lean:** Delegate heavy Round 1 reading legwork to a fresh background read-only subagent if needed before writing your own blind Round 1 brief.
 
-## Locate the Bundled Script
+## Locate the Internal Engine
 
-`scripts/council.ts` sits alongside this `SKILL.md` file (`<this-skill-dir>/scripts/council.ts`). Invoke it with `bun "<this-skill-dir>/scripts/council.ts" ...` (or `council ...` if installed on `PATH`). Store temporary round scratch files under `~/.council/tmp/` (expand `~` to the user's home directory).
+`scripts/council.ts` sits alongside this `SKILL.md` (`<this-skill-dir>/scripts/council.ts`). Always invoke it via `bun "<this-skill-dir>/scripts/council.ts" <command> ...` and store temporary round markdown files under `~/.council/tmp/` (expand `~` to the user's home directory).
 
-## Identify Your Coordinator ID
+## Seat Specs (`--coordinator` and `--seats`)
 
-Pass your own ID to `--coordinator` so the orchestrator spawns the *other two* agents in fresh sessions while you coordinate:
+A seat spec has the form `<provider>[:<model>][#<tag>]` (bare model aliases also work):
 
-- Running inside **Antigravity**: `--coordinator agy`
-- Running inside **Claude Code**: `--coordinator claude`
-- Running inside **Codex**: `--coordinator codex`
+- **Claude Code (`claude`):** `claude`, `claude:fable` (or `fable`), `claude:opus` (`opus`), `claude:sonnet` (`sonnet`), `claude:haiku` (`haiku`)
+- **OpenAI Codex (`codex`):** `codex`, `codex:astra` (`astra`), `codex:sol` (`sol`), `codex:terra` (`terra`), `codex:luna` (`luna`), or any exact slug
+- **Antigravity (`agy`):** `agy`, `agy:carbon` (`carbon`), `agy:neon` (`neon`), `agy:hydrogen` (`hydrogen`), `agy:helium` (`helium`), or effort variants like `agy:neon-xhigh`
+- **Custom tags for duplicate models:** `claude:opus#pro,claude:opus#skeptic`
+
+### Choosing the Panel
+
+- **If the user doesn't specify models/agents:** default to `--seats agy,claude,codex` with your own provider (`agy`, `claude`, or `codex`) as `--coordinator`.
+- **Same-provider examples:**
+  - Inside Claude Code: `--coordinator claude:opus --seats claude:fable,claude:opus,claude:sonnet`
+  - Inside Codex: `--coordinator codex:astra --seats codex:astra,codex:sol`
+  - Inside Antigravity: `--coordinator agy:carbon --seats agy:carbon,agy:neon,agy:hydrogen`
+- **Mixed N-seat examples (any size):**
+  - `--coordinator claude:opus --seats claude:fable,claude:opus,claude:sonnet,codex:astra,codex:sol,agy:carbon,agy:neon`
+
+*(If `--coordinator` matches one of the entries in `--seats`, that entry becomes the Coordinator; otherwise it is automatically added as Seat 1.)*
+
+---
 
 ## Step-by-Step Coordinator Workflow
 
-### 1. Blind Round 1 Primary-Source Investigation & Room Launch (`start`)
+### 1. Blind Round 1 Research & Open the Debate Room (`open`)
 
-Before seeing any peer opinions (to prevent anchoring bias):
-
-1. Investigate the question against primary sources (repo code, official docs, specs, first-party APIs). Do **not** modify project files during the debate.
-2. Write your concise Round 1 assessment (150–350 words) to `~/.council/tmp/coord-r1.md`, citing the primary source for every claim, and ending with these **exact** two lines:
+1. Do your own focused read-only primary-source investigation first (before seeing any peer output, preventing anchoring). Do **not** modify project files during the debate.
+2. Write your concise blind Round 1 findings (150–350 words, citing primary sources) to `~/.council/tmp/coord-r1.md`, ending with these **exact** two lines:
    ```text
    POSITION: <1-sentence summary of your recommended option>
    STANCE: PROPOSE
    ```
-3. Launch the Live Browser Debate Room and dispatch the two peers in parallel (allow a command timeout of up to 5–10 minutes):
+3. Open the Live Browser Debate Room:
    ```bash
-   bun "<this-skill-dir>/scripts/council.ts" start --coordinator <agy|claude|codex> --topic "<user question>" --take-file "~/.council/tmp/coord-r1.md" --cwd "<workspace directory>"
+   bun "<this-skill-dir>/scripts/council.ts" open --coordinator "<your-seat-spec>" --seats "<comma-separated-seats>" --topic "<user question>" --cwd "<workspace directory>"
    ```
-   *(Add `--max-rounds <N>` if requested, or `--no-open` only if the user asked not to open a browser tab.)*
+   *(Optional: `--max-rounds <N>`, default `3`; `--no-open` only if the user asked not to open a browser tab.)*
+   Inspect the returned JSON: note `sessionId`, `url`, `nativeSeats`, and `cliSeats`.
 
-### 2. Primary-Source Cross-Examination & Convergence (`round`)
+### 2. Run Round 1 & Subsequent Cross-Examination Rounds
 
-`start` outputs JSON containing `sessionId`, `url` (the live browser debate room), `peers` (each peer's Round 1 `position`, `stance`, and `response`), and `pendingInterjections` (any live guidance the user typed into the browser UI).
+#### Case A — Pure Cross-Provider Panel (`nativeSeats` is empty)
 
-1. Audit both peers' findings and citations alongside any `pendingInterjections` (always prioritize live user guidance). Whenever peers disagree or make an uncited claim, verify directly against the primary source (code/spec/official docs).
-2. Write your next-round rebuttal/synthesis (120–280 words) to `~/.council/tmp/coord-next.md`, addressing peers by name (`@Antigravity`, `@Claude Code`, `@Codex`):
-   - Challenge uncited assumptions, secondary-source myths, missed edge cases, or over-engineering — **or** explicitly concede where a peer produced stronger primary-source evidence.
-   - End with these **exact** two lines:
+Run the round in a single blocking call (`--wait` waits for all background CLI stream seats to finish):
+
+```bash
+bun "<this-skill-dir>/scripts/council.ts" begin-round --session "<sessionId>" --take-file "~/.council/tmp/coord-r1.md" --wait
+```
+
+#### Case B — Panel Includes Same-Provider Native Subagents (`nativeSeats` has 1+ seats)
+
+1. Start the round **without** `--wait` (this posts your card and immediately launches any cross-provider `cliSeats` concurrently in the background while returning `nativeTasks` in <100ms):
+   ```bash
+   bun "<this-skill-dir>/scripts/council.ts" begin-round --session "<sessionId>" --take-file "~/.council/tmp/coord-r1.md"
+   ```
+2. **Immediately spawn/resume all `nativeTasks` in parallel** in a single turn using your own native subagent tool (so they execute concurrently alongside any background `cliSeats`):
+   - **In Antigravity:**
+     - Round 1: call `invoke_subagent({ TypeName: "self", Role: task.label, Prompt: task.prompt, Model: task.model || "inherit" })` for each task; save each returned `conversationId` per `seatId`.
+     - Round 2+: call `send_message({ Recipient: savedConversationId, Message: task.prompt })` for each task.
+   - **In Claude Code:**
+     - Call `Agent({ description: task.label + " Round " + round, prompt: task.prompt, model: task.modelAlias })` (where `model` is `"fable"`, `"opus"`, `"sonnet"`, or `"haiku"`) in parallel for all `nativeTasks` (or `SendMessage` if resuming a live agent handle).
+   - **In OpenAI Codex:**
+     - Round 1: call `spawn_agent` (`task_name: task.seatId`, `message: task.prompt`, `model: task.model`) in parallel for each task; save each agent handle.
+     - Round 2+: call `send_input` + `wait` on each saved agent handle with `task.prompt`.
+3. As the native subagents return their responses, write each response to `~/.council/tmp/<seatId>.md` and relay it to the Browser Debate Room with `post-turn` (pass `--wait` on the **last** `post-turn` of the round—or call `await-round` afterward—to join any running `cliSeats` and retrieve the full round summary):
+   ```bash
+   bun "<this-skill-dir>/scripts/council.ts" post-turn --session "<sessionId>" --seat "<seatId>" --take-file "~/.council/tmp/<seatId>.md"
+   bun "<this-skill-dir>/scripts/council.ts" await-round --session "<sessionId>"
+   ```
+
+### 3. Iterate Rounds Until Convergence
+
+Inspect the round summary JSON (`peers`, `pendingInterjections`, `consensusReached`, `shouldFinish`):
+
+1. If `shouldFinish` is `false`:
+   - Audit all peers' arguments and citations against primary sources, and honor any `pendingInterjections` typed by the user in the browser UI.
+   - Write your Round $R+1$ rebuttal/synthesis (120–280 words, addressing peers by `@Label` and citing owning primary sources) to `~/.council/tmp/coord-next.md`, ending with:
      ```text
      POSITION: <1-sentence summary of the option you now back>
-     STANCE: <AGREE if all 3 agents now align on primary-source evidence, or CHALLENGE if pushing back / proposing a synthesis peers haven't confirmed yet>
+     STANCE: <AGREE if all seats now align on primary-source evidence, or CHALLENGE if pushing back / proposing a synthesis peers haven't confirmed yet>
      ```
-3. Run the next round:
-   ```bash
-   bun "<this-skill-dir>/scripts/council.ts" round --session "<sessionId>" --take-file "~/.council/tmp/coord-next.md"
-   ```
-4. Check the returned JSON:
-   - If `shouldFinish` is `true` (`allPeersAgreed === true` or `round >= maxRounds`), move to Step 3.
-   - Otherwise, write an updated `coord-next.md` addressing the remaining `CHALLENGE` or new `pendingInterjections` and run `round` again until `shouldFinish` is `true`.
+   - Repeat Step 2 (`begin-round` → native subagents + `post-turn` + `await-round`, or `begin-round --wait` if `nativeSeats` is empty) until `shouldFinish` is `true`.
 
-### 3. Publish Verdict & Save Cited Research Note in the Repo (`finish`)
+### 4. Publish Verdict & Save Cited Research Note in the Repo (`finish`)
 
-1. Write the synthesized findings to `~/.council/tmp/summary.md` as a clean, self-contained Markdown research document citing each claim's primary source:
+1. Write the synthesized findings to `~/.council/tmp/summary.md` as a self-contained Markdown research document citing each factual claim's primary source:
    - **Recommended Option / Answer**: Concrete recommendation and actionable guidance.
-   - **Primary-Source Evidence & Why It Won**: Key verified facts from official docs, specs, and repo code (`path:line` / URLs) surfaced during cross-examination.
-   - **Trade-offs & Dissent**: Important caveats, rejected alternatives, or minority concerns.
-2. Decide where to save the research Markdown file in the repository (unless the user explicitly asked for a chat-only reply or forbade repo file writes):
-   - Inspect where the repo already keeps research, architecture, or design notes (e.g. `docs/`, `docs/research/`, `notes/`, `adr/`), matching its naming convention.
-   - If the repo has no existing convention, choose a sensible path (such as `docs/research/<topic-slug>.md`) — or skip `--save-to` if outside a project repository.
-3. Publish the verdict to the Live Browser Debate Room, finalize the `~/.council/debates/` transcripts, and (when applicable) write the repo research note via `--save-to`:
+   - **Primary-Source Evidence & Why It Won**: Verified facts from official docs, specs, and repo code (`path:line` / URLs) surfaced during cross-examination.
+   - **Trade-offs & Dissent**: Rejected alternatives, caveats, or minority concerns.
+   - **Sources**: Bullet list of the verified primary sources.
+2. Unless the user explicitly asked for a chat-only reply or forbade repo writes, pick where to save the research Markdown note inside the repository by matching existing repo conventions (e.g. `docs/`, `docs/research/`, `notes/`, `adr/`, or a sensible path if none exists).
+3. Finalize the Browser Debate Room and save the transcripts:
    ```bash
    bun "<this-skill-dir>/scripts/council.ts" finish --session "<sessionId>" --summary-file "~/.council/tmp/summary.md" --save-to "<repo-research-note-path>"
    ```
-4. Report the final synthesized conclusion concisely to the user, clearly stating where the cited research Markdown file was saved in the repo (alongside the live room / full debate transcript links).
+4. Present the final conclusion concisely to the user, noting where the cited Markdown research file was saved in the repo along with the live room URL and debate transcript paths.
