@@ -1,6 +1,6 @@
 {
   "name": "council",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "description": "Real-time N-seat hybrid research and debate council combining native provider subagents (Fable/Opus/Sonnet, Astra/Sol, Carbon/Neon/Hydrogen) with cross-provider CLI streaming across Antigravity, Claude Code, and Codex in a live SSE Browser Debate Room.",
   "author": {
     "name": "Ahmed Hashem",

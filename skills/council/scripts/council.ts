@@ -135,7 +135,7 @@ function printHelp() {
   console.log(`Council Internal Orchestrator (invoked by the active Coordinator agent via the council skill)
 
 Commands:
-  open         --coordinator <spec> [--seats <spec1,spec2,...>] --topic "<question>" [--cwd <dir>] [--max-rounds 3] [--no-open]
+  open         --coordinator <spec> [--seats <spec1,spec2,...>] --topic "<question>" [--cwd <dir>] [--max-rounds 3] [--serve] [--no-open]
   begin-round  --session <id> --take-file <file> [--wait]
   post-turn    --session <id> --seat <seatId> --take-file <file> [--wait]
   await-round  --session <id>
@@ -210,6 +210,58 @@ async function main() {
       ),
       "utf-8"
     );
+
+    if (flags.serve) {
+      // Foreground daemon mode: safe inside Windows/Unix agent tool harnesses that terminate child Job Objects when non-daemon commands exit
+      const serverScript = join(SCRIPTS_DIR, "server.ts");
+      const bunBin = process.execPath || "bun";
+      const serverJsonPath = join(sessionDir, "server.json");
+      const proc = Bun.spawn([bunBin, serverScript, "--session-dir", sessionDir], {
+        stdout: "inherit",
+        stderr: "inherit",
+        stdin: "ignore",
+      });
+
+      const deadline = Date.now() + 8000;
+      let srvInfo: any = null;
+      while (Date.now() < deadline) {
+        if (existsSync(serverJsonPath)) {
+          try {
+            const parsed = JSON.parse(readFileSync(serverJsonPath, "utf-8"));
+            if (parsed?.url) {
+              srvInfo = parsed;
+              break;
+            }
+          } catch {}
+        }
+        await Bun.sleep(100);
+      }
+      if (!srvInfo) {
+        try { proc.kill(); } catch {}
+        throw new Error("Timed out waiting for Council Live Debate Room server to bind.");
+      }
+      if (!flags["no-open"]) {
+        openBrowser(srvInfo.url);
+      }
+      console.log(
+        JSON.stringify(
+          {
+            ok: true,
+            sessionId,
+            url: srvInfo.url,
+            maxRounds,
+            coordinatorSeat: seats.find((s) => s.seatId === coordinatorSeatId),
+            nativeSeats: seats.filter((s) => s.kind === "native"),
+            cliSeats: seats.filter((s) => s.kind === "cli"),
+            allSeats: seats,
+          },
+          null,
+          2
+        )
+      );
+      await proc.exited;
+      return;
+    }
 
     const srv = await spawnDetachedServer(sessionDir);
     if (!flags["no-open"]) {

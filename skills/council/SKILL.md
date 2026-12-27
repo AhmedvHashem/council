@@ -61,12 +61,11 @@ A seat spec has the form `<provider>[:<model>][#<tag>]` (bare model aliases also
    POSITION: <1-sentence summary of your recommended option>
    STANCE: PROPOSE
    ```
-3. Open the Live Browser Debate Room:
+3. Open the Live Browser Debate Room **as a background/daemon command** using `--serve` (in Antigravity: `IsDaemon: true, WaitMsBeforeAsync: 3000`; in Claude Code: `run_in_background: true`; in Codex: background command session — this keeps the room server alive across rounds even in sandboxes that clean up child processes when foreground commands exit):
    ```bash
-   bun "<this-skill-dir>/scripts/council.ts" open --coordinator "<your-seat-spec>" --seats "<comma-separated-seats>" --topic "<user question>" --cwd "<workspace directory>"
+   bun "<this-skill-dir>/scripts/council.ts" open --serve --coordinator "<your-seat-spec>" --seats "<comma-separated-seats>" --topic "<user question>" --cwd "<workspace directory>"
    ```
-   *(Optional: `--max-rounds <N>`, default `3`; `--no-open` only if the user asked not to open a browser tab.)*
-   Inspect the returned JSON: note `sessionId`, `url`, `nativeSeats`, and `cliSeats`.
+   *(Optional: `--max-rounds <N>`, default `3`; `--no-open` only if the user asked not to open a browser tab. Wait ~2s to read the printed JSON containing `sessionId`, `url`, `nativeSeats`, and `cliSeats`.)*
 
 ### 2. Run Round 1 & Subsequent Cross-Examination Rounds
 
